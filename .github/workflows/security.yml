@@ -26,7 +26,9 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pip-audit==2.10.1
-      - run: pip-audit -r requirements.txt --require-hashes
+      # CVE-2026-137940: a crash in Pillow's ImageMath with no fixed release yet (Dec 2026).
+      # Nothing here uses ImageMath. Drop the exception once Pillow ships a fix.
+      - run: pip-audit -r requirements.txt --require-hashes --ignore-vuln CVE-2026-137940
 
   code:
     name: Code scan (Semgrep)
