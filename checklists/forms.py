@@ -6,7 +6,7 @@ from django.core.validators import MaxLengthValidator
 from django.db.models import Q
 from django.utils.dateformat import format as date_format
 
-from events.access import family_events
+from events.access import events_hidden_from_a_kid, family_events
 from events.models import Event
 from syncmily.localtime import localtime_or_utc
 from syncmily.safety import SafeCharField, SafeFormMixin
@@ -53,7 +53,7 @@ class ChecklistForm(SafeFormMixin, forms.ModelForm):
 
     class Meta:
         model = Checklist
-        fields = ["title", "event"]
+        fields = ["title", "event", "parents_only"]
         field_classes = {"title": ListTextField}
         widgets = {
             "title": forms.TextInput(
@@ -74,6 +74,11 @@ class ChecklistForm(SafeFormMixin, forms.ModelForm):
         )
 
         self.fields["event"].required = False
+        self._original_event_id = (
+            self.instance.event_id if self._original_title is not None else None
+        )
+        # Set when a save would have shown a private list to the kids (see clean).
+        self.kept_private = False
 
         # Only allow events from the current workspace.
         events = Event.objects.none()
@@ -81,8 +86,12 @@ class ChecklistForm(SafeFormMixin, forms.ModelForm):
             events = Event.objects.filter(workspace=workspace)
             if user is not None:
                 # Only what this person may see; a Google import stays with its owner.
-                events = events.filter(pk__in=family_events(user).values("pk")).exclude(
-                    Q(source=Event.Source.GOOGLE) & ~Q(created_by=user)
+                # The event the list has now is always offered: without it the menu
+                # would fall back to "No event", and saving a new name would unlink it.
+                events = events.filter(
+                    Q(pk=self._original_event_id)
+                    | Q(pk__in=family_events(user).values("pk"))
+                    & ~(Q(source=Event.Source.GOOGLE) & ~Q(created_by=user))
                 )
         self.fields["event"].queryset = events.order_by("-starts_at", "pk")
         self.fields["event"].empty_label = "No event"
@@ -109,6 +118,16 @@ class ChecklistForm(SafeFormMixin, forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        if (
+            self._original_event_id is not None
+            and "event" not in self.errors
+            and cleaned_data.get("event") is None
+            and not cleaned_data.get("parents_only")
+            and events_hidden_from_a_kid([self._original_event_id])
+        ):
+            # Taking a private event off a list must not show the list to the kids.
+            # A parent can untick the box afterwards.
+            cleaned_data["parents_only"] = self.kept_private = True
         title = clean_visible_text(cleaned_data.get("title", ""))
         if not self.workspace or not title or "title" in self.errors:
             return cleaned_data

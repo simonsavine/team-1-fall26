@@ -25,6 +25,10 @@
                 {{ form.event.errors }}
                 <small>A list linked to an event takes that event’s colour.</small>
             </div>
+            <div class="field">
+                <label class="check" for="{{ form.parents_only.id_for_label }}">{{ form.parents_only }} Only parents can see this list</label>
+                {{ form.parents_only.errors }}
+            </div>
             <div class="actions">
                 <a class="btn btn-quiet" href="{% if editing %}{% url 'checklists:detail' checklist.pk %}{% else %}{% url 'checklists:list' workspace.pk %}{% endif %}">Cancel</a>
                 <button class="btn" type="submit">{% if editing %}Save changes{% else %}Create list{% endif %}</button>

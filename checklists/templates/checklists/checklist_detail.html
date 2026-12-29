@@ -7,6 +7,7 @@
     <div class="head">
         <h1>{{ checklist.title }}</h1>
         {% if checklist.event %}<a class="pill" href="{% url 'events:detail' checklist.event.pk %}" data-dialog{% if member %} data-hue="{{ member.hue }}"{% if member.custom_color %} style="--hue: {{ member.custom_color }}"{% endif %}{% endif %}>For {{ checklist.event.title }}, {{ checklist.event.starts_at|date:"D j M" }}</a>{% endif %}
+        {% if checklist.parents_only %}<span class="span">Only parents can see this list</span>{% endif %}
         {% if can_manage %}
             <div class="head-tools">
                 <a class="btn btn-quiet" href="{% url 'checklists:edit' checklist.pk %}">Edit list</a>

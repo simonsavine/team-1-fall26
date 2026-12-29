@@ -14,6 +14,30 @@ clean_text = clean_visible_text
 DUPLICATE_TITLE_ERROR = "A checklist with this name already exists in this family."
 
 
+def unlink_from_event(collector, field, sub_objs, using):
+    """on_delete for Checklist.event. The list outlives its event, but losing the link
+    must not show it to a kid who couldn't see that event: such a list becomes
+    parents-only. This runs for every way an event goes (the delete page, a Google
+    import, a disconnected calendar, a member who leaves), before anything is deleted.
+    """
+    from events.access import events_hidden_from_a_kid
+
+    models.SET_NULL(collector, field, sub_objs, using)
+    events = dict(sub_objs.values_list("pk", "event_id"))
+    hidden = events_hidden_from_a_kid(set(events.values()))
+    private = [
+        checklist for checklist in sub_objs if events.get(checklist.pk) in hidden
+    ]
+    if private:
+        collector.add_field_update(
+            Checklist._meta.get_field("parents_only"), True, private
+        )
+        # An edit page opened before this must not switch it back unseen.
+        collector.add_field_update(
+            Checklist._meta.get_field("version"), models.F("version") + 1, private
+        )
+
+
 class Checklist(VersionedModel):
     id = models.UUIDField(
         primary_key=True,
@@ -29,10 +53,16 @@ class Checklist(VersionedModel):
 
     event = models.ForeignKey(
         "events.Event",
-        on_delete=models.SET_NULL,
+        on_delete=unlink_from_event,
         null=True,
         blank=True,
         related_name="checklists",
+    )
+
+    # Kids never see the list, whatever it is linked to. Parents choose it on the form;
+    # it is also set when a list loses an event that some kid couldn't see.
+    parents_only = models.BooleanField(
+        "Only parents can see this list", default=False, db_default=False
     )
 
     title = CleanCharField(max_length=150, policy="TITLE")

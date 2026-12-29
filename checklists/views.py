@@ -283,6 +283,7 @@ def checklist_edit(request, checklist_id):
                         current.title != form.cleaned_data["title"]
                         or current.event_id
                         != getattr(form.cleaned_data.get("event"), "pk", None)
+                        or current.parents_only != form.cleaned_data["parents_only"]
                     ):
                         raise StaleEdit
                     checklist = form.save(commit=False)
@@ -303,6 +304,12 @@ def checklist_edit(request, checklist_id):
                 status = 409
             else:
                 remember_version(request, "checklist", checklist.pk, checklist.version)
+                if form.kept_private:
+                    messages.info(
+                        request,
+                        "Kids couldn't see that event, so only parents can see this "
+                        "list. Edit the list to change that.",
+                    )
                 return redirect(
                     "checklists:detail",
                     checklist_id=checklist.pk,

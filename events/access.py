@@ -1,6 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import get_object_or_404
 
 from accounts.models import Membership, Workspace
@@ -60,6 +60,52 @@ def manageable_event_or_deny(user, pk, events=None):
     return get_object_or_404(events.filter(workspace__in=caregiver), pk=pk)
 
 
+def kid_workspaces(user):
+    """The families this person is a kid in."""
+    return Workspace.objects.filter(
+        memberships__user=user,
+        memberships__role=Membership.Role.KID,
+        memberships__accepted_at__isnull=False,
+    ).exclude(primary_admin=user)
+
+
+def events_hidden_from_a_kid(event_ids):
+    """The ids among these family plans that at least one kid can't open (the rules of
+    family_events below). A plan for named people counts even in a family with no kids
+    yet, because one may join later."""
+    events = list(
+        Event.objects.filter(pk__in=event_ids, workspace__isnull=False).only(
+            "pk", "workspace_id", "source", "private_after_removal"
+        )
+    )
+    going, kids = {}, {}
+    for event_id, user_id in Event.participants.through.objects.filter(
+        event_id__in=[event.pk for event in events]
+    ).values_list("event_id", "user_id"):
+        going.setdefault(event_id, set()).add(user_id)
+    for workspace_id, user_id in (
+        Membership.objects.filter(
+            workspace_id__in={event.workspace_id for event in events},
+            role=Membership.Role.KID,
+            accepted_at__isnull=False,
+        )
+        .exclude(user_id=F("workspace__primary_admin_id"))
+        .values_list("workspace_id", "user_id")
+    ):
+        kids.setdefault(workspace_id, set()).add(user_id)
+
+    def every_kid_sees(event):
+        people = going.get(event.pk)
+        if not people:
+            return (
+                event.source != Event.Source.GOOGLE and not event.private_after_removal
+            )
+        family_kids = kids.get(event.workspace_id)
+        return bool(family_kids) and family_kids <= people
+
+    return {event.pk for event in events if not every_kid_sees(event)}
+
+
 def family_events(user):
     if not user.is_authenticated or not user.is_active:
         return Event.objects.none()
@@ -70,12 +116,8 @@ def family_events(user):
     )
 
     # Kids see their own plans and whole-family ones, not what the parents have on.
-    kid_workspaces = Workspace.objects.filter(
-        memberships__user=user,
-        memberships__role=Membership.Role.KID,
-        memberships__accepted_at__isnull=False,
-    ).exclude(primary_admin=user)
-    if not kid_workspaces.exists():
+    kid_in = kid_workspaces(user)
+    if not kid_in.exists():
         return events
 
     attendance = Event.participants.through.objects
@@ -92,9 +134,7 @@ def family_events(user):
         & ~Q(private_after_removal=True)
         & ~(Q(source=Event.Source.GOOGLE) & ~Q(created_by=user))
     )
-    return events.exclude(
-        Q(workspace__in=kid_workspaces) & ~(involves_kid | whole_family)
-    )
+    return events.exclude(Q(workspace__in=kid_in) & ~(involves_kid | whole_family))
 
 
 def event_drivers(workspace):

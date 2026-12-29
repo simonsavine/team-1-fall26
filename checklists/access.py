@@ -3,7 +3,12 @@ from django.shortcuts import get_object_or_404
 
 from django.db.models import Q
 
-from events.access import caregiver_workspace_or_deny, family_events, family_workspaces
+from events.access import (
+    caregiver_workspace_or_deny,
+    family_events,
+    family_workspaces,
+    kid_workspaces,
+)
 
 from .models import Checklist
 
@@ -31,11 +36,12 @@ def get_manageable_workspace(user, workspace_id):
 
 
 def viewable_checklists(user):
-    """A list follows its event: a user who cannot see the event cannot see the list."""
+    """A list follows its event: a user who cannot see the event cannot see the list.
+    Kids never see a parents-only list."""
     return Checklist.objects.filter(
         Q(event__isnull=True) | Q(event__in=family_events(user)),
         workspace__in=accessible_workspaces(user),
-    )
+    ).exclude(parents_only=True, workspace__in=kid_workspaces(user))
 
 
 def get_viewable_checklist(user, checklist_id):
