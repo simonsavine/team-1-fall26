@@ -15,6 +15,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from accounts.models import Workspace
+from checklists.models import Checklist
 from events.models import Event
 
 from .. import google
@@ -751,6 +752,76 @@ class CalendarSyncTests(TestCase):
         result, _ = self.sync([{"id": "soccer", "status": "cancelled"}])
 
         self.assertEqual(result.deleted, 2)
+        self.assertFalse(Event.objects.exists())
+
+    def test_an_event_that_fails_to_update_is_kept_with_its_ride_and_list(self):
+        self.sync([self.timed("soccer"), self.timed("piano", summary="Piano")])
+        soccer = Event.objects.get(external_id="soccer")
+        soccer.requires_transport = True
+        soccer.pickup_driver = self.user
+        soccer.save()
+        packing = Checklist.objects.create(
+            created_by=self.user,
+            workspace=self.workspace,
+            event=soccer,
+            title="Soccer bag",
+        )
+
+        result, _ = self.sync(
+            [
+                self.timed("soccer", start="not a date"),
+                self.timed("piano", summary="Piano recital"),
+            ]
+        )
+
+        self.assertEqual((result.updated, result.deleted, result.skipped), (1, 0, 1))
+        kept = Event.objects.get(external_id="soccer")
+        self.assertEqual(kept.pk, soccer.pk)
+        self.assertEqual(kept.starts_at, soccer.starts_at)
+        self.assertEqual(kept.pickup_driver, self.user)
+        packing.refresh_from_db()
+        self.assertEqual(packing.event_id, soccer.pk)
+        self.assertEqual(Event.objects.get(external_id="piano").title, "Piano recital")
+
+    def test_a_ride_added_during_the_import_does_not_cost_the_event(self):
+        """A parent asks for a ride just after the import read the event, and Google now
+        has a meeting link as its place. The database refuses that mix, so the update
+        fails; the next import, which knows about the ride, gets it right."""
+        self.sync([self.timed("soccer", location="School field")])
+        moved_online = self.timed("soccer", location="https://zoom.us/j/123456789")
+
+        def ride_added_meanwhile():
+            # Runs once the import has read its events and turns to Google's list.
+            Event.objects.filter(external_id="soccer").update(
+                requires_transport=True, pickup_driver=self.user
+            )
+            yield moved_online
+
+        with patch(
+            "calendars.sync._fetch_items",
+            return_value=(ride_added_meanwhile(), "America/New_York"),
+        ):
+            result, _ = self.sync()
+
+        self.assertEqual((result.updated, result.deleted, result.skipped), (0, 0, 1))
+        kept = Event.objects.get()
+        self.assertEqual(kept.location, "School field")
+        self.assertEqual(kept.pickup_driver, self.user)
+
+        result, _ = self.sync([moved_online])
+        event = Event.objects.get()
+        self.assertEqual((result.updated, result.skipped), (1, 0))
+        self.assertEqual(event.location_type, Event.LocationType.HYBRID)
+        self.assertEqual(event.pickup_driver, self.user)
+
+    def test_a_kept_event_still_goes_when_google_drops_it(self):
+        self.sync([self.timed("soccer")])
+        self.sync([self.timed("soccer", start="not a date")])
+        self.assertTrue(Event.objects.filter(external_id="soccer").exists())
+
+        result, _ = self.sync([{"id": "soccer", "status": "cancelled"}])
+
+        self.assertEqual(result.deleted, 1)
         self.assertFalse(Event.objects.exists())
 
     def test_events_outside_the_window_are_kept(self):

@@ -214,6 +214,9 @@ def sync_connection(connection, now=None):
                     )
             except Exception:  # noqa: BLE001 - one odd event never stops the sync
                 result.skipped += 1
+                # Google still lists it, so a copy from an earlier import stays, with
+                # the ride and checklists added here, until an import can update it.
+                seen.add(external_id)
                 continue
             if outcome is None:
                 result.skipped += 1
