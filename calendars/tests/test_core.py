@@ -16,7 +16,8 @@ from django.urls import reverse
 
 from accounts.models import Workspace
 from checklists.models import Checklist
-from events.models import Event
+from events.conflicts import find_overlapping_events
+from events.models import Event, TripStart
 
 from .. import google
 from ..models import CalendarConnection
@@ -746,6 +747,88 @@ class CalendarSyncTests(TestCase):
         result, _ = self.sync([self.timed("sleepover")])
         self.assertEqual(result.updated, 1)
         self.assertFalse(Event.objects.get().is_tentative)
+
+    def invite(self, event_id, answer, **extra):
+        """An event whose calendar owner gave this answer to the invite."""
+        return self.timed(
+            event_id,
+            attendees=[
+                {"email": "host@example.com", "responseStatus": "accepted"},
+                {"email": "me@example.com", "self": True, "responseStatus": answer},
+            ],
+            **extra,
+        )
+
+    def test_a_declined_invite_is_not_imported(self):
+        self.sync(
+            [
+                self.invite("party", "declined"),
+                self.invite("recital", "accepted"),
+                self.invite("picnic", "needsAction"),
+            ]
+        )
+
+        self.assertEqual(
+            set(Event.objects.values_list("external_id", flat=True)),
+            {"recital", "picnic"},
+        )
+
+    def test_someone_else_declining_changes_nothing(self):
+        guest = {"email": "guest@example.com", "responseStatus": "declined"}
+        self.sync([self.timed("party", attendees=[guest])])
+
+        self.assertFalse(Event.objects.get().is_tentative)
+
+    def test_declining_later_removes_an_event_with_nothing_added_to_it(self):
+        self.sync([self.invite("party", "accepted")])
+        result, _ = self.sync([self.invite("party", "declined")])
+
+        self.assertEqual(result.deleted, 1)
+        self.assertFalse(Event.objects.exists())
+
+    def test_declining_later_keeps_what_the_family_added(self):
+        def add_ride(event):
+            event.requires_transport = True
+            event.pickup_driver = self.user
+            event.save()
+
+        def add_list(event):
+            Checklist.objects.create(
+                created_by=self.user,
+                workspace=self.workspace,
+                event=event,
+                title="Party bag",
+            )
+
+        def add_trip_start(event):
+            TripStart.objects.create(
+                user=self.user, event=event, mode=TripStart.Mode.HOME
+            )
+
+        for add in (add_ride, add_list, add_trip_start):
+            with self.subTest(add=add.__name__):
+                Event.objects.all().delete()
+                self.sync([self.invite("party", "accepted", location="School")])
+                event = Event.objects.get()
+                add(event)
+                self.sync([self.invite("party", "declined", location="School")])
+
+                # Kept as "Not confirmed yet", which never causes a clash warning.
+                kept = Event.objects.get()
+                self.assertEqual(kept.pk, event.pk)
+                self.assertTrue(kept.is_tentative)
+                self.assertEqual(kept.pickup_driver, event.pickup_driver)
+                self.assertFalse(
+                    find_overlapping_events(
+                        workspace=self.workspace,
+                        starts_at=kept.starts_at,
+                        ends_at=kept.ends_at,
+                        participants=[self.user],
+                    ).exists()
+                )
+
+                self.sync([self.invite("party", "accepted", location="School")])
+                self.assertFalse(Event.objects.get().is_tentative)
 
     def test_cancelled_and_missing_events_are_removed(self):
         self.sync([self.timed("soccer"), self.timed("piano")])

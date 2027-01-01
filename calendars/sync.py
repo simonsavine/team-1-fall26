@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
@@ -164,6 +165,28 @@ def _import_window_ok(starts_at, ends_at, zone_name):
     return True
 
 
+def _declined(item):
+    """True when the calendar's owner said no to this invite."""
+    return any(
+        guest.get("self") and guest.get("responseStatus") == "declined"
+        for guest in item.get("attendees", [])
+    )
+
+
+def _family_added_to(event):
+    """True when the event has a ride, a checklist or someone's trip start. Read again
+    from the database: a parent may have added one since the import began."""
+    return (
+        Event.objects.filter(pk=event.pk)
+        .filter(
+            Q(requires_transport=True)
+            | Q(checklists__isnull=False)
+            | Q(trip_starts__isnull=False)
+        )
+        .exists()
+    )
+
+
 def sync_connection(connection, now=None):
     """Mirror the connection's Google events in the import window into Syncmily.
 
@@ -257,6 +280,10 @@ def sync_connection(connection, now=None):
 def _import_item(connection, item, calendar_timezone, existing, event):
     """Create or update one imported event. Return "created", "updated", "same" or
     None when the item can't be used."""
+    declined = _declined(item)
+    # A declined invite isn't a plan, unless the family already added to it here.
+    if declined and (event is None or not _family_added_to(event)):
+        return None
     times = _event_times(item, calendar_timezone)
     if times is None:
         return None
@@ -272,7 +299,7 @@ def _import_item(connection, item, calendar_timezone, existing, event):
         "ends_at": ends_at,
         "timezone_name": timezone_name,
         # Google marks unconfirmed events "tentative"; keep that on our side.
-        "is_tentative": item.get("status") == "tentative",
+        "is_tentative": declined or item.get("status") == "tentative",
     }
     external_id = item["id"]
     fields.update(_imported_place(item.get("location"), event))
