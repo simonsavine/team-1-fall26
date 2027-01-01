@@ -220,3 +220,17 @@ class EditTests(ParentsOnlyBase):
         self.edit(self.parent, self.checklist, parents_only="on")
 
         self.assertPrivate(self.checklist)
+
+    def test_the_box_is_laid_out_like_the_event_forms_checkboxes(self):
+        self.client.force_login(self.parent)
+        page = self.client.get(reverse("checklists:edit", args=[self.checklist.pk]))
+
+        # paint.css styles ".check label"; a label that is itself ".check" misses it.
+        self.assertContains(
+            page,
+            '<div class="check">'
+            '<input type="checkbox" name="parents_only" id="id_parents_only">'
+            '<label for="id_parents_only">Only parents can see this list</label>'
+            "</div>",
+            html=True,
+        )
